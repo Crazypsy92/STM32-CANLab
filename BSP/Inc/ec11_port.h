@@ -3,7 +3,7 @@
  * @brief EC11 旋转编码器硬件适配层（TIM3 硬件正交编码器模式）
  * @details 采用方案 B：STM32 TIM3 硬件编码器接口（PA6=TIM3_CH1, PA7=TIM3_CH2），
  *          4 倍频计数 + 硬件数字滤波，0% CPU 占用、不占用额外定时器中断。
- *          按键 PB13 由 key_port.c 初始化，本模块提供电平读取接口。
+ *          按键 PB0 由 ec11_port.c 初始化（上拉输入），本模块提供电平读取接口。
  * @version 2.0
  */
 
@@ -20,7 +20,7 @@
 #define EC11_B_Pin       LL_GPIO_PIN_7
 #define EC11_B_Port      GPIOA
 
-#define EC11_KEY_Pin     LL_GPIO_PIN_13
+#define EC11_KEY_Pin     LL_GPIO_PIN_0
 #define EC11_KEY_Port    GPIOB
 
 #define EC11_TIM         TIM3

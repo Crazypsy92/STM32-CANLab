@@ -19,7 +19,7 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 # Set the project name
-set(CMAKE_PROJECT_NAME oled_encoder)
+set(CMAKE_PROJECT_NAME can_menu)
 
 # Enable compile command to ease indexing with e.g. clangd
 set(CMAKE_EXPORT_COMPILE_COMMANDS TRUE)
@@ -53,6 +53,9 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     BSP/Src/free_menu.c
     BSP/Src/menu_hal.c
     BSP/Src/app_menu_test.c
+    BSP/Src/can_bxcan.c
+    BSP/Src/bsp_can.c
+    BSP/Src/app_can_test.c
 )
 
 # Add include paths

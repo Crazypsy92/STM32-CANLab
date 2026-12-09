@@ -45,6 +45,13 @@ void EC11_Init(void)
     GPIO_InitStruct.Pull = LL_GPIO_PULL_UP;
     LL_GPIO_Init(EC11_A_Port, &GPIO_InitStruct);
 
+    /* 2.5 配置 PB13(EC11 按键) 为上拉输入：不初始化会处于浮空状态，
+       电平随干扰随机跳变，被 multi_button 误判为周期性按键事件 */
+    GPIO_InitStruct.Pin  = EC11_KEY_Pin;
+    GPIO_InitStruct.Mode = LL_GPIO_MODE_INPUT;
+    GPIO_InitStruct.Pull = LL_GPIO_PULL_UP;
+    LL_GPIO_Init(EC11_KEY_Port, &GPIO_InitStruct);
+
     /* 3. 配置 TIM3 时基：ARR=65535，PSC=0 */
     LL_TIM_InitTypeDef TIM_InitStruct = {0};
     LL_TIM_StructInit(&TIM_InitStruct);

@@ -25,6 +25,15 @@ static uint8_t       s_edit_col  = 0;
 static uint8_t       s_edit_len  = 0;
 static char          s_line_buf[40];
 
+/* ===================== 编辑草稿（确认后才生效） =====================
+ * 进入编辑态时把当前值快照到 s_edit_draft，滚轮只改草稿不调 on_change；
+ * 退出编辑态（ENTER/BACK）时把草稿写回 *val 并触发 on_change。
+ * 这样 Test/CAN Mode/Anim/Brightness 等所有 INT/ENUM 控件都变成“滚到目标值按确认才生效”。
+ */
+static int32_t       s_edit_draft     = 0;       /**< 当前编辑项的草稿值 */
+static bool          s_edit_draft_dirty = false; /**< 草稿相对原始值是否被改过 */
+static int32_t       s_edit_orig_val  = 0;       /**< 进入编辑态时的原始值（用于判断是否有改动） */
+
 static void menu_anim_reset(void)
 {
     s_anim.item_smooth = 0;
@@ -169,28 +178,82 @@ static void menu_edit_step(Menu *menu, int dir)
     MenuItem *it    = &items[menu->item_index];
     if (it->type == MENU_WIDGET_INT && it->u.num.val != NULL)
     {
-        int32_t next = *it->u.num.val + (int32_t)dir * it->u.num.step;
+        int32_t next = s_edit_draft + (int32_t)dir * it->u.num.step;
         if (next < it->u.num.min) next = it->u.num.min;
         if (next > it->u.num.max) next = it->u.num.max;
-        if (next != *it->u.num.val)
+        if (next != s_edit_draft)
         {
-            *it->u.num.val = next;
-            if (it->u.num.on_change) it->u.num.on_change(next);
+            s_edit_draft = next;
+            s_edit_draft_dirty = (next != s_edit_orig_val);
             s_dirty = true;
         }
     }
     else if (it->type == MENU_WIDGET_ENUM && it->u.choice.val != NULL && it->u.choice.count > 0U)
     {
         int32_t cnt  = (int32_t)it->u.choice.count;
-        int32_t next = (*it->u.choice.val + dir) % cnt;
+        int32_t next = (s_edit_draft + dir) % cnt;
         if (next < 0) next += cnt;
-        if (next != *it->u.choice.val)
+        if (next != s_edit_draft)
         {
-            *it->u.choice.val = next;
-            if (it->u.choice.on_change) it->u.choice.on_change(next);
+            s_edit_draft = next;
+            s_edit_draft_dirty = (next != s_edit_orig_val);
             s_dirty = true;
         }
     }
+}
+
+/**
+ * @brief 进入编辑态时调用：把当前 *val 快照到草稿。
+ */
+static void menu_edit_enter_snapshot(Menu *menu)
+{
+    if (menu == NULL || menu->item_cb != menu_item_handler_widget) return;
+
+    MenuItem *items = (MenuItem *)menu->items;
+    MenuItem *it    = &items[menu->item_index];
+
+    s_edit_draft_dirty = false;
+    if (it->type == MENU_WIDGET_INT && it->u.num.val != NULL)
+    {
+        s_edit_draft     = *it->u.num.val;
+        s_edit_orig_val  = *it->u.num.val;
+    }
+    else if (it->type == MENU_WIDGET_ENUM && it->u.choice.val != NULL)
+    {
+        s_edit_draft     = *it->u.choice.val;
+        s_edit_orig_val  = *it->u.choice.val;
+    }
+}
+
+/**
+ * @brief 退出编辑态时调用：把草稿写回 *val 并在有改动时触发 on_change。
+ * @return 1=应用了新值，0=草稿与原值一致未触发回调。
+ */
+static uint8_t menu_edit_commit_draft(Menu *menu)
+{
+    if (menu == NULL || menu->item_cb != menu_item_handler_widget) return 0U;
+
+    MenuItem *items = (MenuItem *)menu->items;
+    MenuItem *it    = &items[menu->item_index];
+
+    if (!s_edit_draft_dirty)
+    {
+        return 0U;   /* 草稿与原值一致，无需回调 */
+    }
+
+    if (it->type == MENU_WIDGET_INT && it->u.num.val != NULL)
+    {
+        *it->u.num.val = s_edit_draft;
+        if (it->u.num.on_change) it->u.num.on_change(s_edit_draft);
+        return 1U;
+    }
+    if (it->type == MENU_WIDGET_ENUM && it->u.choice.val != NULL)
+    {
+        *it->u.choice.val = s_edit_draft;
+        if (it->u.choice.on_change) it->u.choice.on_change(s_edit_draft);
+        return 1U;
+    }
+    return 0U;
 }
 
 void menu_event_inject(Menu *menu, uint32_t event)
@@ -210,6 +273,8 @@ void menu_event_inject(Menu *menu, uint32_t event)
             return;
         case MENU_EVENT_ENTER:
         case MENU_EVENT_BACK:
+            /* 退出编辑态：把草稿写回 *val 并触发 on_change */
+            menu_edit_commit_draft(menu);
             s_editing = false;
             s_dirty   = true;
             return;
@@ -522,7 +587,9 @@ void *menu_item_handler_widget(void *items_, int index, int cmd)
 
         case MENU_WIDGET_INT:
         case MENU_WIDGET_ENUM:
+            /* 进入编辑态：把当前值快照到草稿，滚轮只改草稿不立刻回调 */
             s_editing = true;
+            menu_edit_enter_snapshot(hmenu);
             break;
 
         case MENU_WIDGET_VALUE:
@@ -562,7 +629,10 @@ void *menu_item_handler_widget(void *items_, int index, int cmd)
 
         case MENU_WIDGET_INT:
         {
-            int32_t v = (it->u.num.val != NULL) ? *it->u.num.val : 0;
+            /* 编辑态下显示草稿值（滚轮改的是草稿，不是 *val） */
+            int32_t v = (it->u.num.val != NULL)
+                            ? (is_cur_edit ? s_edit_draft : *it->u.num.val)
+                            : 0;
             if (is_cur_edit)
                 snprintf(val_buf, sizeof(val_buf), "<%ld>", (long)v);
             else
@@ -573,9 +643,12 @@ void *menu_item_handler_widget(void *items_, int index, int cmd)
         case MENU_WIDGET_ENUM:
         {
             const char *opt = "?";
-            if (it->u.choice.val != NULL && it->u.choice.options != NULL && it->u.choice.count > 0U)
+            /* 编辑态下用草稿索引查选项字符串 */
+            int32_t idx = (it->u.choice.val != NULL)
+                              ? (is_cur_edit ? s_edit_draft : *it->u.choice.val)
+                              : 0;
+            if (it->u.choice.options != NULL && it->u.choice.count > 0U)
             {
-                int32_t idx = *it->u.choice.val;
                 if (idx >= 0 && idx < (int32_t)it->u.choice.count)
                     opt = it->u.choice.options[idx];
             }

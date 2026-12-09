@@ -19,6 +19,10 @@
   - 使用 STM32 `TIM3` 硬件 4 倍频正交解码 + 硬件数字滤波，**0 次中断、0% CPU 占用**，不占用额外定时器。
 - **非阻塞 MultiButton 按键状态机**
   - 裸机 5 ms 节拍驱动，支持单击确认/编辑、长按返回/退出编辑。
+- **寄存器级 bxCAN 双节点回传测试应用**
+  - 同一份固件通过 `PB7` 电平自动区分主动方（接 GND = Node A）/ 应答方（悬空 = Node B），无需改代码即可两块板对测。
+  - 4 种 CAN 工作模式（Normal / Loopback / Silent / Silent-Loopback）× 4 种测试场景（PingPong / DLC 扫描 / 扩展帧 / 总线压力），全部通过 OLED Monitor 菜单实时观测 Tx/Rx/ACK/RTT/TEC/REC。
+  - 硬件滤波器按角色 + 帧格式（标准/扩展）全位匹配，自动 Bus-Off 恢复、自动重传、FIFO 锁定全部开启。
 
 ---
 
@@ -28,8 +32,10 @@
 | :--- | :--- | :--- | :--- |
 | **OLED (SSD1306 128×64)** | SCL / SDA | `PB10` / `PB11` | I2C 地址 `0x3C`（支持软件 I2C / 硬件 `I2C2` 切换） |
 | **EC11 旋转编码器** | A 相 / B 相 | `PA6` / `PA7` | `TIM3_CH1` / `TIM3_CH2` 硬件 4 倍频上拉输入 |
-| **EC11 按键** | KEY | `PB13` | 内部上拉，低电平按下 |
-| **板载 LED** | LED | `PC13` | 低电平点亮 |
+| **EC11 按键** | KEY | `PB0` | 内部上拉，低电平按下 |
+| **CAN1（bxCAN）** | RX / TX | `PB8` / `PB9` | 部分重映射 2，500 kbit/s，需外接 CAN 收发器（如 TJA1050/SN65HVD230），双节点测试时两端各加 120Ω 终端电阻 |
+| **CAN 节点识别** | Node ID | `PB7` | 内部上拉输入，接 GND = Node A（主动发），悬空 = Node B（回传） |
+| **板载 LED** | LED | `PC13` | 每完成一次有效 CAN 收发翻转，低电平点亮 |
 
 ---
 
@@ -48,9 +54,15 @@
 │   │   ├── oled_port.h/.c      # OLED 总线适配层
 │   │   ├── i2c_interface.h/.c  # 软件 / 硬件 I2C 统一接口
 │   │   ├── multi_button.h/.c   # 裸机 MultiButton 按键状态机
+│   │   ├── bsp_can.h/.c        # 板级 CAN 初始化（PB8/PB9 部分重映射、位时序、工作模式）
+│   │   ├── can_bxcan.h/.c      # 寄存器级 bxCAN 驱动（发送/接收/滤波器/错误状态）
+│   │   ├── can_frame.h         # 通用 CAN 帧结构与状态码定义
+│   │   ├── app_can_test.h/.c   # CAN 双节点乒乓回传测试应用（4 模式 × 4 场景）
 │   │   └── delay.h/.c          # SysTick 1ms + DWT 微秒时基
 ├── Core/                       # STM32CubeMX 生成启动与系统时钟代码
-└── Drivers/                    # CMSIS + STM32F1xx LL 驱动库
+├── Drivers/                    # CMSIS + STM32F1xx LL 驱动库
+└── docs/
+    └── can_test_report.md      # CAN 双节点测试实验报告（预期现象 + 实测结论）
 ```
 
 ---
@@ -139,8 +151,20 @@ cmake --build --preset Debug
 
 # 2. 通过 ST-Link 烧录
 openocd -f interface/stlink.cfg -f target/stm32f1x.cfg \
-  -c "program build/Debug/oled_encoder.elf verify reset exit"
+  -c "program build/Debug/can_menu.elf verify reset exit"
 ```
+
+---
+
+## CAN 双节点测试快速上手
+
+1. 两块板子烧**同一份固件**。板子 A 的 `PB7` 接 GND，板子 B 的 `PB7` 悬空。
+2. 两板 CANH-CANH、CANL-CANL 对接、共地，两端各接 120Ω 终端电阻。
+3. OLED 进入 `Main Menu → Monitor`：
+   - `CAN Mode` 切换工作模式（Normal / Loop / Silent / SilentLb）。
+   - `Test` 切换测试场景（PingPong / DlcScan / ExtId / Stress）。
+4. PingPong 场景下两块板 `Link=0`、`ACK` 与 `CAN Rx` 同步增长、`TEC=REC=0` 即链路正常。
+5. 各场景的**预期现象、异常判读、实测结论**详见 [docs/can_test_report.md](docs/can_test_report.md)。
 
 ---
 

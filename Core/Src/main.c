@@ -113,7 +113,10 @@ int main(void)
   OLED_Init(&g_oled);
   OLED_Clear(&g_oled);
 
-  /* 4. EC11 菜单测试：编码器、按键、菜单系统初始化 */
+  /* 4. CAN 回环测试：默认 SILENT_LOOPBACK，结果写入 g_can_test_stats */
+  App_CAN_Test_Init();
+
+  /* 5. EC11 菜单测试：编码器、按键、菜单系统初始化 */
   AppMenuTest_Init();
 
   /* USER CODE END 2 */
@@ -125,6 +128,7 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+    App_CAN_Test_Task(); /* CAN 回环测试轮询：100ms 自发自收，更新统计 */
     AppMenuTest_Task();   /* 菜单任务：事件分发、菜单绘制、OLED 刷新 */
   }
   /* USER CODE END 3 */
