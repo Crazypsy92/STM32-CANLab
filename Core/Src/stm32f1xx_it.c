@@ -201,4 +201,30 @@ void SysTick_Handler(void)
 /******************************************************************************/
 
 /* USER CODE BEGIN 1 */
+/**
+  * @brief CAN1 发送邮箱空中断（USB_HP_CAN1_TX_IRQn, TMEIE）。
+  * @note  仅回收 RQCP 并从软件发送队列续装，不做阻塞等待。
+  */
+void USB_HP_CAN1_TX_IRQHandler(void)
+{
+  BSP_CAN_TX_IRQHandler();
+}
+
+/**
+  * @brief CAN1 FIFO0 接收中断（USB_LP_CAN1_RX0_IRQn, FMPIE0+FOVIE0）。
+  * @note  把硬件 FIFO0 搬到软件环并打 DWT 时间戳，同时计数/清除 FOVR0。
+  */
+void USB_LP_CAN1_RX0_IRQHandler(void)
+{
+  BSP_CAN_RX0_IRQHandler();
+}
+
+/**
+  * @brief CAN1 错误状态变化中断（CAN1_SCE_IRQn, ERRIE/EWGIE/EPVIE/BOFIE）。
+  * @note  严禁打开 LECIE，避免总线持续错误时中断风暴。
+  */
+void CAN1_SCE_IRQHandler(void)
+{
+  BSP_CAN_SCE_IRQHandler();
+}
 /* USER CODE END 1 */

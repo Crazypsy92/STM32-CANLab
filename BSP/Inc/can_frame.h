@@ -21,7 +21,7 @@ enum
 {
     CAN_ID_STANDARD = 0U, /**< 标准帧标识符，11 bit。 */
     CAN_ID_EXTENDED = 1U, /**< 扩展帧标识符，29 bit。 */
-    CAN_ID_ANY = 2U        /**< 仅用于接收过滤器，表示不限制 IDE 格式。 */
+    CAN_ID_ANY = 2U        /**< 保留值：接收过滤器不限 IDE（当前 BSP 精确 ID 实现未使用）。 */
 };
 
 /** @brief CAN 帧类型。 */
@@ -83,14 +83,14 @@ typedef struct
  *          - id_mask 对应位为 0：该位不参与比较（don't care）。
  *
  *          CAN_ID_STANDARD / CAN_ID_EXTENDED 同时要求 IDE 格式匹配；
- *          CAN_ID_ANY 接收任意 ID 和 IDE 格式，此时 id 和 id_mask 必须都为 0。
+ *          当前 BSP/bxCAN 后端使用精确 ID 过滤，不再提供 CAN_ID_ANY 通配。
  *          当前 bxCAN 后端不对 RTR 位单独过滤。
  */
 typedef struct
 {
     uint32_t id;             /**< 期望匹配的 CAN ID。 */
     uint32_t id_mask;        /**< ID 比较掩码；1=比较，0=忽略。 */
-    can_id_type_t id_type;   /**< 匹配的 ID 格式，或 CAN_ID_ANY。 */
+    can_id_type_t id_type;   /**< 匹配的 ID 格式（STANDARD / EXTENDED）。 */
 } can_filter_t;
 
 /** @brief CAN 控制器错误状态快照。 */
@@ -98,7 +98,8 @@ typedef struct
 {
     uint16_t tec;                     /**< 发送错误计数器（TEC）当前可读值。 */
     uint16_t rec;                     /**< 接收错误计数器（REC）。 */
-    can_error_code_t last_error_code; /**< 最后错误代码（LEC）。 */
+    can_error_code_t last_error_code; /**< 最后错误代码（LEC 解码后的通用类别）。 */
+    uint8_t last_error_lec;           /**< ESR.LEC 原始编码（0..6=具体错误，7=无新错误）。 */
     uint8_t error_warning;            /**< 错误警告状态，1=已进入 Error Warning。 */
     uint8_t error_passive;            /**< 被动错误状态，1=已进入 Error Passive。 */
     uint8_t bus_off;                  /**< Bus-Off 状态，1=已进入 Bus-Off。 */

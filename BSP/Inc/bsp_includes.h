@@ -30,6 +30,7 @@
 #include "menu_hal.h"       /* 菜单 OLED 绘制抽象层 */
 #include "app_menu_test.h"  /* 菜单测试应用层 */
 #include "can_frame.h"      /* CAN 通用帧类型（无平台依赖） */
+#include "sys_guard.h"      /* IWDG 看门狗 / 复位原因 / 时钟降级标志 */
 #include "bsp_can.h"        /* STM32F103 板级 CAN1 接口（PB8/PB9 部分重映射） */
 #include "app_can_test.h"   /* CAN 回环测试应用层（g_can_test_stats） */
 

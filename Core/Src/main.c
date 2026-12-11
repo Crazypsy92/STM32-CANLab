@@ -54,7 +54,46 @@ void SystemClock_Config(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+/* 时钟就绪等待的有限自旋上限：按 HSI 8 MHz 起步估算约 100~200 ms，
+ * 远大于 8 MHz 晶振起振（典型 1~2 ms）与 PLL 锁定时间。
+ * 任何一步超时都降级到 HSI 8 MHz 并置 g_sys_clock_degraded，绝不无限死等。 */
+#define CLOCK_READY_SPIN_MAX (200000U)
 
+/** @brief 等待 RCC 就绪位，超时返回 0（有限次自旋，绝不空转死等）。 */
+static uint8_t clock_wait_bits(volatile uint32_t *reg, uint32_t mask)
+{
+    uint32_t spin = CLOCK_READY_SPIN_MAX;
+
+    while (((*reg & mask) == 0U) && (spin-- != 0U))
+    {
+    }
+    return ((*reg & mask) != 0U) ? 1U : 0U;
+}
+
+/** @brief HSE/PLL 启动超时的安全降级：切回 HSI 8 MHz 并置降级标志。 */
+static void clock_fallback_hsi(void)
+{
+    g_sys_clock_degraded = 1U;
+
+    LL_RCC_PLL_Disable();
+    LL_RCC_HSI_Enable();
+    (void)clock_wait_bits(&RCC->CR, RCC_CR_HSIRDY);
+
+    LL_RCC_SetSysClkSource(LL_RCC_SYS_CLKSOURCE_HSI);
+    {
+        uint32_t spin = CLOCK_READY_SPIN_MAX;
+        while (((RCC->CFGR & RCC_CFGR_SWS) != RCC_CFGR_SWS_HSI) &&
+               (spin-- != 0U))
+        {
+        }
+    }
+
+    LL_RCC_SetAHBPrescaler(LL_RCC_SYSCLK_DIV_1);
+    LL_RCC_SetAPB1Prescaler(LL_RCC_APB1_DIV_1);
+    LL_RCC_SetAPB2Prescaler(LL_RCC_APB2_DIV_1);
+    LL_Init1msTick(8000000);
+    LL_SetSystemCoreClock(8000000);
+}
 /* USER CODE END 0 */
 
 /**
@@ -113,10 +152,14 @@ int main(void)
   OLED_Init(&g_oled);
   OLED_Clear(&g_oled);
 
-  /* 4. CAN 回环测试：默认 SILENT_LOOPBACK，结果写入 g_can_test_stats */
+  /* 4. 节点级防挂死底线：先记录 RCC->CSR 复位原因，再启动 IWDG（约 1.28 s）。
+     必须早于 App_CAN_Test_Init()，否则启动时 stats.rst_iwdg 采样不到 IWDG 标志。 */
+  SysGuard_Init();
+
+  /* 5. CAN 双节点测试：默认 NORMAL 模式 + PingPong(200ms)，结果写入 g_can_test_stats */
   App_CAN_Test_Init();
 
-  /* 5. EC11 菜单测试：编码器、按键、菜单系统初始化 */
+  /* 6. EC11 菜单测试：编码器、按键、菜单系统初始化 */
   AppMenuTest_Init();
 
   /* USER CODE END 2 */
@@ -128,8 +171,10 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-    App_CAN_Test_Task(); /* CAN 回环测试轮询：100ms 自发自收，更新统计 */
+    SysGuard_Task();      /* 卡死注入触发（正常路径仅一个字节判断） */
+    App_CAN_Test_Task(); /* CAN 双节点测试轮询：A 按周期发请求并等 ACK，B 收到有效请求即回传；链路超时=3×周期 */
     AppMenuTest_Task();   /* 菜单任务：事件分发、菜单绘制、OLED 刷新 */
+    SysGuard_Feed();      /* 主循环正常路径喂狗 */
   }
   /* USER CODE END 3 */
 }
@@ -140,35 +185,51 @@ int main(void)
   */
 void SystemClock_Config(void)
 {
+  uint32_t spin;
+
   LL_FLASH_SetLatency(LL_FLASH_LATENCY_2);
-  while(LL_FLASH_GetLatency()!= LL_FLASH_LATENCY_2)
+  spin = CLOCK_READY_SPIN_MAX;
+  while((LL_FLASH_GetLatency()!= LL_FLASH_LATENCY_2) && (spin-- != 0U))
   {
   }
+  if (LL_FLASH_GetLatency() != LL_FLASH_LATENCY_2)
+  {
+    /* Flash 等待周期未生效时继续跑 PLL 有取指风险：直接降级到 HSI。 */
+    clock_fallback_hsi();
+    return;
+  }
+
   LL_RCC_HSE_Enable();
 
-   /* Wait till HSE is ready */
-  while(LL_RCC_HSE_IsReady() != 1)
+   /* Wait till HSE is ready（有限超时，超时降级 HSI） */
+  if (clock_wait_bits(&RCC->CR, RCC_CR_HSERDY) == 0U)
   {
-
+    clock_fallback_hsi();
+    return;
   }
+
   LL_RCC_PLL_ConfigDomain_SYS(LL_RCC_PLLSOURCE_HSE_DIV_1, LL_RCC_PLL_MUL_9);
   LL_RCC_PLL_Enable();
 
-   /* Wait till PLL is ready */
-  while(LL_RCC_PLL_IsReady() != 1)
+   /* Wait till PLL is ready（有限超时，超时降级 HSI） */
+  if (clock_wait_bits(&RCC->CR, RCC_CR_PLLRDY) == 0U)
   {
-
+    clock_fallback_hsi();
+    return;
   }
+
   LL_RCC_SetAHBPrescaler(LL_RCC_SYSCLK_DIV_1);
   LL_RCC_SetAPB1Prescaler(LL_RCC_APB1_DIV_2);
   LL_RCC_SetAPB2Prescaler(LL_RCC_APB2_DIV_1);
   LL_RCC_SetSysClkSource(LL_RCC_SYS_CLKSOURCE_PLL);
 
-   /* Wait till System clock is ready */
-  while(LL_RCC_GetSysClkSource() != LL_RCC_SYS_CLKSOURCE_STATUS_PLL)
+   /* Wait till System clock is ready（有限超时，超时降级 HSI） */
+  if (clock_wait_bits(&RCC->CFGR, RCC_CFGR_SWS_PLL) == 0U)
   {
-
+    clock_fallback_hsi();
+    return;
   }
+
   LL_Init1msTick(72000000);
   LL_SetSystemCoreClock(72000000);
 }
@@ -184,10 +245,19 @@ void SystemClock_Config(void)
 void Error_Handler(void)
 {
   /* USER CODE BEGIN Error_Handler_Debug */
-  /* User can add his own implementation to report the HAL error return state */
+  /* 明确的安全错误态：关闭中断 + PC13 低频闪烁（低电平点亮）。
+     IWDG 若已启动，这里不喂狗，约 1.28 s 后自动复位尝试恢复；
+     不再使用无提示的无限静默空循环。 */
   __disable_irq();
-  while (1)
+  for (;;)
   {
+    volatile uint32_t spin = 400000U;
+
+    LL_GPIO_TogglePin(GPIOC, LL_GPIO_PIN_13);
+    while (spin-- != 0U)
+    {
+      __NOP();
+    }
   }
   /* USER CODE END Error_Handler_Debug */
 }

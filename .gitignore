@@ -11,6 +11,11 @@ build/
 *.su
 *.cyclo
 
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+
 # CMake / IDE
 CMakeFiles/
 CMakeCache.txt

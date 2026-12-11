@@ -69,6 +69,21 @@ void Delay_ms(uint32_t ms);
  */
 uint32_t GetTick_ms(void);
 
+/**
+ * @brief  读取 DWT 原始周期计数（72 MHz）
+ * @return 当前 CYCCNT；32 位自然回绕（约 59.65 s）
+ * @note   计算时间差时必须使用无符号减法：delta = now - then，
+ *         再用 CyclesToUs() 换算，可安全跨过一次回绕。
+ */
+uint32_t GetCycles(void);
+
+/**
+ * @brief  将 DWT 周期差换算为微秒
+ * @param  cycles 两个 GetCycles() 采样值的无符号差值
+ * @return 微秒数
+ */
+uint32_t CyclesToUs(uint32_t cycles);
+
 /* 兼容旧代码中的 delay_us()/delay_ms() 写法 */
 #define delay_us(us)    Delay_us(us)
 #define delay_ms(ms)    Delay_ms(ms)

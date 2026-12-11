@@ -9,6 +9,7 @@
 
 #include "app_menu_test.h"
 #include "bsp_includes.h"
+#include "can_tp.h"
 
 #include <stdio.h>
 
@@ -72,23 +73,8 @@ static int32_t get_clicks(void) { return (int32_t)s_click_cnt; }
 static int32_t get_i2c_err(void){ return (int32_t)OLED_GetError(&g_oled); }
 
 /* ---------- CAN 回环测试实时统计（从 g_can_test_stats 读取） ---------- */
-static int32_t get_can_state(void)
-{
-    /* 0=Idle 1=Init 2=Run 3=Err */
-    return (int32_t)g_can_test_stats.state;
-}
 static int32_t get_can_tx(void)   { return (int32_t)g_can_test_stats.tx_ok; }
 static int32_t get_can_rx(void)  { return (int32_t)g_can_test_stats.rx_ok; }
-static int32_t get_can_match(void){ return (int32_t)g_can_test_stats.rx_match; }
-static int32_t get_can_mismatch(void){ return (int32_t)g_can_test_stats.rx_mismatch; }
-static int32_t get_can_tecerr(void)
-{
-    /* 总线错误摘要：TEC/REC/警告/被动/BusOff 任一非零即视为有异常 */
-    return (int32_t)(g_can_test_stats.tec | g_can_test_stats.rec |
-                     (g_can_test_stats.error_warning << 8) |
-                     (g_can_test_stats.error_passive << 9) |
-                     (g_can_test_stats.bus_off << 10));
-}
 static int32_t get_can_last_id(void)
 {
     /* 最近一次接收帧 ID 的低 11 位（标准帧），OLED 一行显示 */
@@ -109,21 +95,64 @@ static int32_t get_can_node(void)
 }
 static int32_t get_can_link(void)
 {
-    /* 0=OK/LINK 1=LOST/WAIT 2=BOFF */
+    /* 0=OK/LINK 1=LOST/WAIT；Bus-Off 用 BOFF/BoffMs 计数观测 */
     return (int32_t)g_can_test_stats.link_state;
 }
 static int32_t get_can_ack(void)    { return (int32_t)g_can_test_stats.ack_count; }
 static int32_t get_can_timeout(void) { return (int32_t)g_can_test_stats.timeout_count; }
-static int32_t get_can_rtt(void)     { return (int32_t)g_can_test_stats.rtt_ms; }
-static int32_t get_can_rtt_max(void) { return (int32_t)g_can_test_stats.rtt_max_ms; }
 static int32_t get_can_seq(void)    { return (int32_t)g_can_test_stats.last_seq; }
-static int32_t get_can_val(void)    { return (int32_t)g_can_test_stats.last_val; }
-static int32_t get_can_peer_rec(void) { return (int32_t)g_can_test_stats.peer_rec; }
 static int32_t get_can_tec(void)     { return (int32_t)g_can_test_stats.tec; }
 static int32_t get_can_rec(void)     { return (int32_t)g_can_test_stats.rec; }
 static int32_t get_can_dlc(void)     { return (int32_t)g_can_test_stats.current_dlc; }
 static int32_t get_can_dlc_match(void) { return (int32_t)g_can_test_stats.dlc_match; }
 static int32_t get_can_payload_ng(void) { return (int32_t)g_can_test_stats.payload_mismatch; }
+
+/* ---------- P0-R1 可靠性观测项（E2/E4/E5） ---------- */
+/* 0.1 ms 精度显示：内部值单位 0.1ms，菜单单位标注 0.1ms */
+static int32_t get_can_boff_ms(void) { return (int32_t)(g_can_test_stats.boff_recover_us / 100U); }
+static int32_t get_can_fovr(void)    { return (int32_t)g_can_test_stats.fifo_overrun_count; }
+static int32_t get_can_boff(void)    { return (int32_t)g_can_test_stats.boff_count; }
+static int32_t get_can_ew(void)      { return (int32_t)g_can_test_stats.ew_count; }
+static int32_t get_can_ep(void)      { return (int32_t)g_can_test_stats.ep_count; }
+static int32_t get_can_lec(void)     { return (int32_t)g_can_test_stats.last_lec; }
+static int32_t get_can_lost(void)    { return (int32_t)g_can_test_stats.link_lost_count; }
+static int32_t get_can_recover(void) { return (int32_t)g_can_test_stats.link_recover_count; }
+static int32_t get_can_rx_drop(void) { return (int32_t)g_can_test_stats.rx_dropped; }
+
+/* ---------- P0-R2 非阻塞队列 / DWT 延迟 / 序号连续性 ---------- */
+static int32_t get_can_tx_drop(void) { return (int32_t)g_can_test_stats.tx_dropped; }
+static int32_t get_can_qpeak(void)   { return (int32_t)g_can_test_stats.tx_queue_peak; }
+static int32_t get_can_rtt_us(void)  { return (int32_t)g_can_test_stats.rtt_us_last; }
+static int32_t get_can_seq_gap(void) { return (int32_t)g_can_test_stats.seq_gap_count; }
+static int32_t get_can_seq_dup(void) { return (int32_t)g_can_test_stats.seq_dup_or_ooo_count; }
+
+/* ---------- E7 协议层（CRC-8 / 4-bit 滚动计数）与独立心跳 ---------- */
+static int32_t get_can_crc_err(void)  { return (int32_t)g_can_test_stats.crc_err_count; }
+static int32_t get_can_roll_err(void) { return (int32_t)g_can_test_stats.roll_err_count; }
+static int32_t get_can_hb_to(void)    { return (int32_t)g_can_test_stats.hb_timeout; }
+
+/* ---------- E8 CAN-TP 多帧传输（A 显示发送完成数，B 显示重组交付数） ---------- */
+static int32_t get_tp_ok(void)
+{
+    return (int32_t)((g_can_test_stats.node_role == APP_NODE_ROLE_A)
+                         ? g_can_tp_stats.tx_ok : g_can_tp_stats.rx_ok);
+}
+static int32_t get_tp_to(void)   { return (int32_t)g_can_tp_stats.timeout_count; }
+static int32_t get_tp_crc(void)  { return (int32_t)g_can_tp_stats.crc_err_count; }
+
+/* E7 故障注入开关：单 bit 错误注入 / 暂停本端心跳 */
+static bool s_inject_bit = false;
+static bool s_hb_pause   = false;
+
+static void on_inject_change(bool on)
+{
+    App_CAN_Test_SetInjectFault(on ? 1U : 0U);
+}
+
+static void on_hb_pause_change(bool on)
+{
+    App_CAN_Test_SetHeartbeatPause(on ? 1U : 0U);
+}
 
 /* ---------- CAN 模式切换（ENUM 控件绑定） ---------- */
 /* 索引与 bsp_can_mode_t 一一对应：
@@ -139,14 +168,47 @@ static void on_can_mode_change(int32_t idx)
 
 /* ---------- 测试场景切换（ENUM 控件绑定） ---------- */
 /* 索引与 app_can_test_mode_t 一一对应：
- *   0 = PINGPONG, 1 = DLC_SCAN, 2 = EXT_FRAME, 3 = STRESS */
+ *   0 = PINGPONG, 1 = DLC_SCAN, 2 = EXT_FRAME, 3 = STRESS, 4 = CAN_TP */
 static int32_t s_can_test_sel = APP_TEST_MODE_PINGPONG;
-static const char *const k_can_test_opts[] = { "PingPong", "DlcScan", "ExtId", "Stress" };
+static const char *const k_can_test_opts[] = { "PingPong", "DlcScan", "ExtId", "Stress", "CanTp" };
 
 static void on_can_test_change(int32_t idx)
 {
-    if (idx < 0 || idx > APP_TEST_MODE_STRESS) return;
+    if (idx < 0 || idx > APP_TEST_MODE_CAN_TP) return;
     App_CAN_Test_ChangeTestMode((app_can_test_mode_t)idx);
+}
+
+/* ---------- “B 只 ACK 不回复”测试开关（E2） ---------- */
+static bool s_b_no_reply = false;
+
+static void on_b_no_reply_change(bool on)
+{
+    App_CAN_Test_SetReplySuppress(on ? 1U : 0U);
+}
+
+/* ---------- FIFO0 溢出复现：阻塞本节点 CAN 轮询 50ms（E4） ---------- */
+#define APP_CAN_STALL_TEST_MS (50U)
+
+static void on_can_rx_stall(void)
+{
+    App_CAN_Test_StallRx(APP_CAN_STALL_TEST_MS);
+}
+
+/* ---------- Tx Burst：A 节点背靠背入队 24 帧（P0-R2） ---------- */
+static void on_can_tx_burst(void)
+{
+    App_CAN_Test_StartTxBurst();
+}
+
+/* ---------- E8 TP 一次性故障注入（仅 A 节点 + CAN_TP 模式） ---------- */
+static void on_tp_drop_cf(void)
+{
+    App_CAN_Test_TriggerTpDropCF();
+}
+
+static void on_tp_corrupt(void)
+{
+    App_CAN_Test_TriggerTpCorrupt();
 }
 
 /* ===================== 声明式菜单结构（核心代码） ===================== */
@@ -161,6 +223,7 @@ static MenuItem s_items_periph[] = {
     MENU_TOGGLE_ITEM("LED",       &s_led_on, on_led_change),
     MENU_ACTION_ITEM("Reset ENC", on_reset_enc),
     MENU_VALUE_ITEM("Clicks",     get_clicks, "", on_reset_clicks),
+    MENU_VALUE_ITEM("EncRaw",     get_raw,    "", NULL),
     MENU_END_ITEM(),
 };
 
@@ -171,38 +234,66 @@ static MenuItem s_items_display[] = {
     MENU_TOGGLE_ITEM("Flip",   &s_disp_flip,   on_flip_change),
     MENU_TOGGLE_ITEM("Wrap",   &s_wrap_scroll, on_wrap_change),
     MENU_ENUM_ITEM("Anim",   &s_anim_mode, k_anim_opts, 3, on_anim_change),
+    MENU_VALUE_ITEM("I2C Er", get_i2c_err,   "", NULL),
+    MENU_ACTION_ITEM("Clr I2C", on_clear_i2c),
     MENU_END_ITEM(),
 };
 
 static MenuItem s_items_monitor[] = {
     MENU_TITLE_ITEM("Monitor"),
     MENU_ENUM_ITEM("CAN Mode", &s_can_mode_sel, k_can_mode_opts, 4, on_can_mode_change),
-    MENU_ENUM_ITEM("Test", &s_can_test_sel, k_can_test_opts, 4, on_can_test_change),
+    MENU_ENUM_ITEM("Test", &s_can_test_sel, k_can_test_opts, 5, on_can_test_change),
+    /* E2 测试开关：B 仅由硬件 ACK、不回应用层应答 */
+    MENU_TOGGLE_ITEM("B Mute", &s_b_no_reply, on_b_no_reply_change),
+    /* E4 测试开关：临时屏蔽 RX0 中断 50ms，配合 A 的 Stress 模式灌满 FIFO0 */
+    MENU_ACTION_ITEM("Rx Stall", on_can_rx_stall),
+    /* P0-R2 测试开关：A 节点背靠背入队 24 帧，验证队列削峰/不乱序 */
+    MENU_ACTION_ITEM("Tx Burst", on_can_tx_burst),
+    /* E7 故障注入：单 bit 错误（对端 CrcErr 递增）/ 暂停本端心跳（对端 HbTO） */
+    MENU_TOGGLE_ITEM("CrcInj", &s_inject_bit, on_inject_change),
+    MENU_TOGGLE_ITEM("HbPause", &s_hb_pause, on_hb_pause_change),
+    MENU_VALUE_ITEM("CrcErr",  get_can_crc_err,  "", NULL),
+    MENU_VALUE_ITEM("RollErr", get_can_roll_err, "", NULL),
+    MENU_VALUE_ITEM("HbTO",    get_can_hb_to,    "", NULL),
     MENU_VALUE_ITEM("UpTime", get_uptime,  "s", NULL),
     MENU_VALUE_ITEM("Steps",  get_steps,   "",  NULL),
     /* ---- 双节点乒乓回传监控 ---- */
     MENU_VALUE_ITEM("Node",  get_can_node,   "", NULL),   /* 0=A 1=B */
-    MENU_VALUE_ITEM("Link",  get_can_link,   "", NULL),   /* 0=OK 1=LOST 2=BOFF */
+    MENU_VALUE_ITEM("Link",  get_can_link,   "", NULL),   /* 0=OK 1=LOST */
     MENU_VALUE_ITEM("CAN Tx", get_can_tx,    "", NULL),
     MENU_VALUE_ITEM("CAN Rx", get_can_rx,    "", NULL),
     MENU_VALUE_ITEM("ACK",   get_can_ack,    "", NULL),
     MENU_VALUE_ITEM("TO",    get_can_timeout, "", NULL),
-    MENU_VALUE_ITEM("RTT",   get_can_rtt,    "ms", NULL),
-    MENU_VALUE_ITEM("RTTmax", get_can_rtt_max, "ms", NULL),
+    /* ---- P0-R2 DWT 微秒 RTT / 队列 / 序号连续性 ---- */
+    MENU_VALUE_ITEM("RTTus", get_can_rtt_us,     "us", NULL),
+    MENU_VALUE_ITEM("TxDrop", get_can_tx_drop, "", NULL),
+    MENU_VALUE_ITEM("QPeak", get_can_qpeak,   "", NULL),
+    MENU_VALUE_ITEM("SeqGap", get_can_seq_gap, "", NULL),
+    MENU_VALUE_ITEM("SeqDup", get_can_seq_dup, "", NULL),
+    /* ---- E4/E5 可靠性观测项（独立显示，不再只打包进 CAN Er） ---- */
+    MENU_VALUE_ITEM("FOVR",  get_can_fovr,   "", NULL),
+    MENU_VALUE_ITEM("RxDrop", get_can_rx_drop, "", NULL),
+    MENU_VALUE_ITEM("BOFF",  get_can_boff,   "", NULL),
+    MENU_VALUE_ITEM("Boff", get_can_boff_ms, "0.1ms", NULL),
+    MENU_VALUE_ITEM("EW",    get_can_ew,     "", NULL),
+    MENU_VALUE_ITEM("EP",    get_can_ep,     "", NULL),
+    MENU_VALUE_ITEM("LEC",   get_can_lec,    "", NULL),
+    MENU_VALUE_ITEM("LOST",  get_can_lost,   "", NULL),
+    MENU_VALUE_ITEM("RECOV", get_can_recover, "", NULL),
     MENU_VALUE_ITEM("DLC",   get_can_dlc,    "", NULL),
     MENU_VALUE_ITEM("DLCOK", get_can_dlc_match, "", NULL),
     MENU_VALUE_ITEM("PloadNG", get_can_payload_ng, "", NULL),
     MENU_VALUE_ITEM("Seq",   get_can_seq,    "", NULL),
-    MENU_VALUE_ITEM("Val",   get_can_val,    "", NULL),
     MENU_VALUE_ITEM("TEC",   get_can_tec,    "", NULL),
     MENU_VALUE_ITEM("REC",   get_can_rec,    "", NULL),
-    MENU_VALUE_ITEM("PeerR", get_can_peer_rec, "", NULL),
     MENU_VALUE_ITEM("ID",    get_can_last_id, "", NULL),
-    MENU_VALUE_ITEM("CAN St", get_can_state,  "", NULL),
     MENU_VALUE_ITEM("CAN EC", get_can_init_status, "", NULL),
-    MENU_VALUE_ITEM("CAN OK", get_can_match,  "", NULL),
-    MENU_VALUE_ITEM("CAN NG", get_can_mismatch, "", NULL),
-    MENU_VALUE_ITEM("CAN Er", get_can_tecerr,  "", NULL),
+    /* ---- E8 CAN-TP 多帧传输：一次性故障注入 + 关键计数 ---- */
+    MENU_ACTION_ITEM("TpDrop", on_tp_drop_cf),
+    MENU_ACTION_ITEM("TpCor", on_tp_corrupt),
+    MENU_VALUE_ITEM("TpOK", get_tp_ok, "", NULL),
+    MENU_VALUE_ITEM("TpTO", get_tp_to, "", NULL),
+    MENU_VALUE_ITEM("TpCRC", get_tp_crc, "", NULL),
     MENU_END_ITEM(),
 };
 
@@ -249,6 +340,73 @@ static void ec11_btn_callback(Button *btn)
     }
 }
 
+/* ===================== Monitor 页动态刷新（脏标志 + 节流） ===================== */
+/* 显式纳入 Tx / TEC / TO / RTTmax / FOVR / BOFF 等变化，
+ * 并限制最短刷新间隔，避免高频 CAN 统计把 OLED 刷屏拖慢主循环。 */
+#define APP_MONITOR_MIN_REFRESH_MS (100U)
+
+typedef struct
+{
+    uint32_t sec;
+    uint32_t tx;
+    uint32_t rx;
+    uint32_t ack;
+    uint32_t to;
+    uint32_t tec;
+    uint32_t rec;
+    uint32_t rtt_us;
+    uint32_t fovr;
+    uint32_t boff;
+    uint32_t lost;
+    uint32_t recover;
+    uint32_t tx_drop;
+    uint32_t qpeak;
+    uint32_t seq_gap;
+    uint32_t boff_us;
+    uint32_t crc_err;
+    uint32_t roll_err;
+    uint32_t tp_ok;
+    uint32_t tp_to;
+    uint32_t tp_crc;
+    int32_t  step;
+    uint8_t  link;
+    uint8_t  hb_to;
+} can_monitor_snapshot_t;
+
+static can_monitor_snapshot_t s_can_mon_snap;
+static uint8_t  s_can_mon_snap_valid  = 0U;
+static uint32_t s_can_mon_last_refresh = 0U;
+
+/** @brief 采样 Monitor 页所有动态显示项 */
+static void can_monitor_snapshot(can_monitor_snapshot_t *snap, uint32_t now)
+{
+    memset(snap, 0, sizeof(*snap));
+    snap->sec      = now / 1000U;
+    snap->tx       = g_can_test_stats.tx_ok;
+    snap->rx       = g_can_test_stats.rx_ok;
+    snap->ack      = g_can_test_stats.ack_count;
+    snap->to       = g_can_test_stats.timeout_count;
+    snap->tec      = g_can_test_stats.tec;
+    snap->rec      = g_can_test_stats.rec;
+    snap->rtt_us   = g_can_test_stats.rtt_us_last;
+    snap->fovr     = g_can_test_stats.fifo_overrun_count;
+    snap->boff     = g_can_test_stats.boff_count;
+    snap->lost     = g_can_test_stats.link_lost_count;
+    snap->recover  = g_can_test_stats.link_recover_count;
+    snap->tx_drop  = g_can_test_stats.tx_dropped;
+    snap->qpeak    = g_can_test_stats.tx_queue_peak;
+    snap->seq_gap  = g_can_test_stats.seq_gap_count;
+    snap->boff_us  = g_can_test_stats.boff_recover_us;
+    snap->crc_err  = g_can_test_stats.crc_err_count;
+    snap->roll_err = g_can_test_stats.roll_err_count;
+    snap->tp_ok    = (uint32_t)get_tp_ok();
+    snap->tp_to    = (uint32_t)get_tp_to();
+    snap->tp_crc   = (uint32_t)get_tp_crc();
+    snap->step     = EC11_GetSteps();
+    snap->link     = g_can_test_stats.link_state;
+    snap->hb_to    = g_can_test_stats.hb_timeout;
+}
+
 /* ===================== 应用初始化与主任务 ===================== */
 void AppMenuTest_Init(void)
 {
@@ -285,11 +443,6 @@ void AppMenuTest_Init(void)
 void AppMenuTest_Task(void)
 {
     static uint32_t s_btn_tick  = 0;
-    static uint32_t s_last_sec  = 0xFFFFFFFFUL;
-    static int32_t  s_last_step = 0;
-    static uint32_t s_last_can_rx = 0xFFFFFFFFUL;
-    static uint32_t s_last_can_ack = 0xFFFFFFFFUL;
-    static uint8_t  s_last_can_link = 0xFFU;
     static bool     s_desk_init = false;
 
     if (GetTick_ms() - s_btn_tick >= 5U)
@@ -330,25 +483,31 @@ void AppMenuTest_Task(void)
             menu_event_inject_focus(MENU_EVENT_BACK);
         }
 
-        /* 3. Monitor 页动态监控数据按需标脏 */
+        /* 3. Monitor 页动态监控数据按需标脏：
+         *    先比对快照（含 Tx/TEC/TO/RTTmax/FOVR/BOFF），再按节流周期重绘 */
         if (menu_get_focus() == &s_menu_monitor)
         {
-            uint32_t sec  = GetTick_ms() / 1000U;
-            int32_t  step = EC11_GetSteps();
-            uint32_t can_rx = g_can_test_stats.rx_ok;
-            uint32_t can_ack = g_can_test_stats.ack_count;
-            uint8_t  can_link = g_can_test_stats.link_state;
-            if (sec != s_last_sec || step != s_last_step ||
-                can_rx != s_last_can_rx || can_ack != s_last_can_ack ||
-                can_link != s_last_can_link)
+            const uint32_t now = GetTick_ms();
+            can_monitor_snapshot_t cur;
+
+            can_monitor_snapshot(&cur, now);
+
+            if (s_can_mon_snap_valid == 0U ||
+                memcmp(&cur, &s_can_mon_snap, sizeof(cur)) != 0)
             {
-                s_last_sec  = sec;
-                s_last_step = step;
-                s_last_can_rx = can_rx;
-                s_last_can_ack = can_ack;
-                s_last_can_link = can_link;
-                menu_mark_dirty();
+                if (s_can_mon_snap_valid == 0U ||
+                    (now - s_can_mon_last_refresh) >= APP_MONITOR_MIN_REFRESH_MS)
+                {
+                    s_can_mon_snap = cur;
+                    s_can_mon_snap_valid = 1U;
+                    s_can_mon_last_refresh = now;
+                    menu_mark_dirty();
+                }
             }
+        }
+        else
+        {
+            s_can_mon_snap_valid = 0U;   /* 重新进入 Monitor 时立即刷新一次 */
         }
 
         /* 4. 一站式按需渲染（配合底层脏页差分刷新，零延迟高帧率） */

@@ -67,6 +67,8 @@ typedef struct
  * @retval CAN_STATUS_OK 初始化成功。
  * @retval CAN_STATUS_ERROR_PARAM 参数非法或波特率计算不匹配。
  * @retval CAN_STATUS_ERROR_TIMEOUT 控制器未能在规定时间内进入/退出初始化模式。
+ * @note 退出初始化超时时不会置 READY，驱动保持 CAN_BXCAN_STATE_FAULT，
+ *       调用者必须把该错误暴露给上层，不得当作可收发处理。
  * @note 调用前必须开启 CAN 外设时钟、配置 CAN_TX/CAN_RX 引脚，并初始化毫秒时间基准。
  */
 can_status_t CAN_BxCAN_Init(can_bxcan_t *driver,
@@ -92,27 +94,100 @@ can_status_t CAN_BxCAN_Stop(can_bxcan_t *driver);
  * @retval CAN_STATUS_OK 过滤器配置成功。
  * @retval CAN_STATUS_ERROR_PARAM 过滤器指针为空或 ID 配置超出范围。
  * @retval CAN_STATUS_ERROR_STATE 驱动句柄无效或尚未初始化。
- * @note 当前后端只使用 Filter Bank 0，并将通过过滤的帧路由到 FIFO0。
+ * @note 当前后端使用 Filter Bank 0，并将通过过滤的帧路由到 FIFO0。
+ *       仅支持 CAN_ID_STANDARD / CAN_ID_EXTENDED；CAN_ID_ANY 不再由本实现处理。
+ *       需要同时接收业务帧与心跳帧时请使用 CAN_BxCAN_SetFilterDual()。
  */
 can_status_t CAN_BxCAN_SetFilter(can_bxcan_t *driver,
                                  const can_filter_t *filter);
 
 /**
- * @brief 发送一帧 Classical CAN 报文。
+ * @brief 同时配置 Filter Bank 0 与 Bank 1（均 32 位掩码、路由 FIFO0）。
+ * @param[in,out] driver    已初始化的驱动句柄。
+ * @param[in]     primary   Bank0 过滤条件（业务帧），不能为 NULL。
+ * @param[in]     secondary Bank1 过滤条件（对端心跳帧）；为 NULL 时关闭 Bank1。
+ * @return can_status_t
+ * @retval CAN_STATUS_OK 两个 Bank 已在同一次 FINIT 窗口内完成配置。
+ * @retval CAN_STATUS_ERROR_PARAM 过滤器参数非法。
+ * @retval CAN_STATUS_ERROR_STATE 驱动句柄无效或尚未初始化。
+ * @note 等价于 CAN_BxCAN_SetFilterTriple(driver, primary, secondary, NULL)。
+ */
+can_status_t CAN_BxCAN_SetFilterDual(can_bxcan_t *driver,
+                                     const can_filter_t *primary,
+                                     const can_filter_t *secondary);
+
+/**
+ * @brief 同一 FINIT 窗口内配置 Bank0（业务帧）/ Bank1（心跳）/ Bank2（TP 帧）。
+ * @param[in,out] driver   已初始化的驱动句柄。
+ * @param[in]     primary  Bank0 过滤条件（业务帧），不能为 NULL。
+ * @param[in]     secondary Bank1 过滤条件（对端心跳）；NULL 时关闭 Bank1。
+ * @param[in]     tertiary Bank2 过滤条件（对端 TP 帧 0x120/0x121）；NULL 时关闭 Bank2。
+ * @return can_status_t
+ * @retval CAN_STATUS_OK 三个 Bank 已在同一次 FINIT 窗口内原子生效。
+ * @retval CAN_STATUS_ERROR_PARAM 过滤器参数非法。
+ * @retval CAN_STATUS_ERROR_STATE 驱动句柄无效或尚未初始化。
+ * @note 三路过滤器均 32 位掩码、路由 FIFO0；FINIT 期间关中断由 BSP 层负责。
+ *       用于 E8：业务帧、独立心跳、TP 多帧三类 ID 必须同时可收。
+ */
+can_status_t CAN_BxCAN_SetFilterTriple(can_bxcan_t *driver,
+                                       const can_filter_t *primary,
+                                       const can_filter_t *secondary,
+                                       const can_filter_t *tertiary);
+
+/**
+ * @brief 非阻塞发送一帧 Classical CAN 报文。
  * @param[in,out] driver 已初始化的驱动句柄。
  * @param[in] frame 待发送 CAN 帧。
- * @param[in] timeout_ms 等待发送邮箱及发送完成的总超时时间，单位 ms，必须大于 0。
  * @return can_status_t 发送结果。
- * @retval CAN_STATUS_OK 报文发送成功。
- * @retval CAN_STATUS_ERROR_BUSY 超时前没有可用发送邮箱。
- * @retval CAN_STATUS_ERROR_TIMEOUT 发送完成等待超时。
- * @retval CAN_STATUS_ERROR_ARBITRATION 本次发送请求报告仲裁丢失。
- * @note 本接口采用轮询并阻塞等待发送结果；不是异步发送接口。
- *       当前驱动没有内部互斥锁，多任务或中断环境下调用者必须自行串行化发送请求。
+ * @retval CAN_STATUS_OK 报文已装入空闲发送邮箱，等待硬件发送完成。
+ * @retval CAN_STATUS_ERROR_BUSY 三个发送邮箱均忙，本次未装入。
+ * @retval CAN_STATUS_ERROR_PARAM 帧参数非法。
+ * @note 本接口不等待发送完成，最坏耗时为一次寄存器写入序列。
+ *       TMEIE 中断使能后由 CAN_BxCAN_ServiceTx() 回收 RQCP 完成事件。
  */
-can_status_t CAN_BxCAN_Transmit(can_bxcan_t *driver,
-                                const can_frame_t *frame,
-                                uint32_t timeout_ms);
+can_status_t CAN_BxCAN_TransmitNonBlocking(can_bxcan_t *driver,
+                                           const can_frame_t *frame);
+
+/**
+ * @brief 回收发送邮箱完成事件（清除 RQCPx）。
+ * @param[in,out] driver 已初始化的驱动句柄。
+ * @return uint8_t 位图：bit0..2 = 对应邮箱 TXOK，bit3..5 = 对应邮箱失败/仲裁丢失。
+ * @note 可在主循环或 TX 中断中调用；调用者负责与发送装填路径串行化。
+ */
+uint8_t CAN_BxCAN_ServiceTx(can_bxcan_t *driver);
+
+/**
+ * @brief 查询三个发送邮箱是否全部为空。
+ * @param[in] driver 已初始化的驱动句柄。
+ * @return 1=全部邮箱空，0=仍有邮箱在发送。
+ */
+uint8_t CAN_BxCAN_IsTxIdle(const can_bxcan_t *driver);
+
+/**
+ * @brief 使能或关闭指定 bxCAN 中断源。
+ * @param[in,out] driver 已初始化的驱动句柄。
+ * @param[in] mask CAN_IER_* 位掩码。
+ * @param[in] enable 1=置位，0=清除。
+ * @return can_status_t 操作结果。
+ * @note 为防总线持续错误时中断风暴，本接口强制屏蔽 LECIE，任何调用都无法开启它。
+ */
+can_status_t CAN_BxCAN_ConfigInterrupts(can_bxcan_t *driver,
+                                        uint32_t mask,
+                                        uint8_t enable);
+
+/**
+ * @brief 清除 SCE 中断源（写 1 清 CAN_MSR_ERRI）。
+ * @param[in,out] driver 已初始化的驱动句柄。
+ * @return can_status_t 操作结果。
+ */
+can_status_t CAN_BxCAN_ClearSceInterrupt(can_bxcan_t *driver);
+
+/**
+ * @brief 读取并清除 FIFO0 溢出标志（FOVR0）。
+ * @param[in,out] driver 已初始化的驱动句柄。
+ * @return 1=本次读到溢出并已清除，0=无溢出。
+ */
+uint8_t CAN_BxCAN_TakeFifo0Overrun(can_bxcan_t *driver);
 
 /**
  * @brief 从 bxCAN FIFO0 接收一帧报文。
@@ -138,14 +213,5 @@ can_status_t CAN_BxCAN_Receive(can_bxcan_t *driver,
  */
 can_status_t CAN_BxCAN_GetErrorStatus(can_bxcan_t *driver,
                                       can_error_status_t *status);
-
-/**
- * @brief 清除 bxCAN FIFO0 溢出标志。
- * @param[in] driver 已初始化的驱动句柄。
- * @return can_status_t
- * @retval CAN_STATUS_OK 溢出标志已清除。
- * @retval CAN_STATUS_ERROR_STATE 驱动句柄无效或尚未初始化。
- */
-can_status_t CAN_BxCAN_ClearFifo0Overrun(can_bxcan_t *driver);
 
 #endif /* CAN_BXCAN_H */

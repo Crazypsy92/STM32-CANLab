@@ -68,6 +68,25 @@ uint32_t GetTick_ms(void)
 }
 
 /**
+ * @brief  读取 DWT 原始周期计数
+ * @return 当前 CYCCNT
+ */
+uint32_t GetCycles(void)
+{
+    return DWT_CYCCNT;
+}
+
+/**
+ * @brief  将 DWT 周期差换算为微秒
+ * @param  cycles 无符号周期差
+ * @return 微秒数
+ */
+uint32_t CyclesToUs(uint32_t cycles)
+{
+    return cycles / (SystemCoreClock / 1000000U);
+}
+
+/**
  * @brief  毫秒级阻塞延时（SysTick 心跳）
  * @param  ms 延时的毫秒数
  */

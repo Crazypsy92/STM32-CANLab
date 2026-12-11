@@ -62,7 +62,11 @@
 ├── Core/                       # STM32CubeMX 生成启动与系统时钟代码
 ├── Drivers/                    # CMSIS + STM32F1xx LL 驱动库
 └── docs/
-    └── can_test_report.md      # CAN 双节点测试实验报告（预期现象 + 实测结论）
+    ├── README.md               # 一页式实验导航（时间线总表 + 常用入口 + 目录地图）
+    ├── CAN_Experiment_Summary.md        # 全阶段实验台账 + 新项目移植速查
+    ├── CAN_Gap_Analysis_and_Roadmap.md  # 初始差距分析与路线图
+    ├── legacy/                 # 最早期定性报告（can_test_report.md）
+    └── hw_verify/              # 各阶段报告与原始 CSV/日志/寄存器快照
 ```
 
 ---
@@ -164,7 +168,31 @@ openocd -f interface/stlink.cfg -f target/stm32f1x.cfg \
    - `CAN Mode` 切换工作模式（Normal / Loop / Silent / SilentLb）。
    - `Test` 切换测试场景（PingPong / DlcScan / ExtId / Stress）。
 4. PingPong 场景下两块板 `Link=0`、`ACK` 与 `CAN Rx` 同步增长、`TEC=REC=0` 即链路正常。
-5. 各场景的**预期现象、异常判读、实测结论**详见 [docs/can_test_report.md](docs/can_test_report.md)。
+5. 各场景的**预期现象、异常判读、实测结论**详见 [docs/legacy/can_test_report.md](docs/legacy/can_test_report.md)；完整实验时间线与各阶段报告入口见 [docs/README.md](docs/README.md)。
+
+---
+
+## 平台边界与 v2.0 演进（长期参考）
+
+> 以下内容是给后续迭代/移植用的“不要越界”清单，详细论证与证据索引见 [CAN 实验总台账 §4](docs/CAN_Experiment_Summary.md#4-当前工程边界与剩余待做项)。
+
+### 芯片与硬件平台边界（STM32F103C8T6）
+
+| 边界 | 事实 | 后续含义 |
+| :--- | :--- | :--- |
+| **协议硬上限** | 片上 bxCAN 只有经典 CAN 2.0A/B：最高 1 Mbit/s、单帧 ≤ 8 B，**无 CAN FD 外设** | 需要 CAN FD、64 B 载荷或位速率切换时，**直接迁到 STM32G4 / H7（FDCAN）**，不在 F103 上软件模拟 |
+| **Flash / RAM 余量** | 封版构建 **Flash 43,916 B / 64 KiB（67.01%）**、**RAM 8,864 B / 20 KiB（43.28%）** | 余量不适合再塞完整重型协议栈（完整 CANopen、UAVCAN/Cyphal、J1939 或 RTOS）；新增仍按 FLASH ≤ +2,048 B、RAM ≤ +512 B 单轮红线评估 |
+| **电气隔离** | TJA1050 5 V **非隔离**板级收发器，无 TVS / 共模电感 | 长距离、强 EMI（大功率电机驱动等）场景需升级**隔离 CAN 收发器**并补齐总线 TVS/共模电感；现有结论不外推到这些场景 |
+
+### 商用设备对象字典对接思路
+
+现阶段驱动层**刻意零耦合、轻量化**，不预埋通用重型协议栈。后续接入伺服驱动器、电调、工业传感器等具体设备时，直接复用 `can_bxcan / bsp_can / can_proto / can_tp` 底座，按目标设备的 **EDS / 对象字典** 裁剪对接：优先 **NMT + 心跳** 完成启停与在线检测，再按实际数据流选择 **PDO**（周期/事件）与 **SDO**（参数读写），只编入真正用到的对象；私有调试帧与量产对接层分开。验收口径是“目标设备 EDS 子集可读写、可周期刷新”，不是 CiA 一致性测试通过。
+
+### v2.0 可改进项（留档）
+
+- **多节点与仲裁**：扩到 3+ 节点时验证 ID 优先级规划、仲裁延迟与低优先级饿死，并把业务/心跳/TP/诊断分流到 14 组硬件滤波器与 FIFO0/FIFO1。
+- **物理层与外部抓包**：有示波器或 USB-CAN 分析仪后，补测 500 kbit/s 精确位宽、83.33% 采样点波形、60 Ω 终端与差分裕量，并做独立抓包解码。
+- **固件细节**：RTT 直方图主桶 `uint16 → uint32`（解决 50% 负载 65,535 饱和）；CAN-TP 按需 CRC-8 → CRC-16、增加多会话或 Block Size/STmin 流控；补 UART/SWO 轻量日志通道；在非关键环境实测 HSE 失效降级路径。
 
 ---
 

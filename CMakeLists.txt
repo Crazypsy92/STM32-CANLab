@@ -55,8 +55,18 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     BSP/Src/app_menu_test.c
     BSP/Src/can_bxcan.c
     BSP/Src/bsp_can.c
+    BSP/Src/can_proto.c
+    BSP/Src/can_tp.c
+    BSP/Src/sys_guard.c
     BSP/Src/app_can_test.c
 )
+
+# 新增协议层按 -Os 编译以控制单轮 Flash 增量；其余源文件维持工程默认 -O0。
+set_source_files_properties(BSP/Src/can_proto.c PROPERTIES COMPILE_OPTIONS "-Os")
+set_source_files_properties(BSP/Src/can_tp.c PROPERTIES COMPILE_OPTIONS "-Os")
+# P1-R3：高负载压测 / RTT 直方图 / 波特率切换入口集中在 app_can_test.c，
+# 该文件改 -Os 以把单轮 Flash 增量压回红线内（功能与中断时序不变）。
+set_source_files_properties(BSP/Src/app_can_test.c PROPERTIES COMPILE_OPTIONS "-Os")
 
 # Add include paths
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
@@ -87,4 +97,12 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
     stm32cubemx
 
     # Add user defined libraries
+)
+
+# 每次链接后同步生成可直接烧录的 BIN，避免 build/Debug/can_menu.bin 陈旧。
+add_custom_command(TARGET ${CMAKE_PROJECT_NAME} POST_BUILD
+    COMMAND ${CMAKE_OBJCOPY} -O binary
+            $<TARGET_FILE:${CMAKE_PROJECT_NAME}>
+            ${CMAKE_PROJECT_NAME}.bin
+    COMMENT "Generating ${CMAKE_PROJECT_NAME}.bin"
 )

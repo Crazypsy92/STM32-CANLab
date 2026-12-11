@@ -8,7 +8,8 @@
 #include <stddef.h>
 #include <string.h>
 
-#define BXCAN_FILTER_BANK0       CAN_FA1R_FACT0
+#define BXCAN_FILTER_BANK1       CAN_FA1R_FACT1
+#define BXCAN_FILTER_BANK2       CAN_FA1R_FACT2
 
 /**
  * @brief bxCAN 三个发送邮箱的状态掩码。
@@ -19,16 +20,13 @@ typedef struct
     uint32_t tme;
     uint32_t rqcp;
     uint32_t txok;
-    uint32_t alst;
-    uint32_t terr;
-    uint32_t abrq;
 } can_bxcan_tx_flags_t;
 
 static const can_bxcan_tx_flags_t s_tx_flags[3] =
 {
-    {CAN_TSR_TME0, CAN_TSR_RQCP0, CAN_TSR_TXOK0, CAN_TSR_ALST0, CAN_TSR_TERR0, CAN_TSR_ABRQ0},
-    {CAN_TSR_TME1, CAN_TSR_RQCP1, CAN_TSR_TXOK1, CAN_TSR_ALST1, CAN_TSR_TERR1, CAN_TSR_ABRQ1},
-    {CAN_TSR_TME2, CAN_TSR_RQCP2, CAN_TSR_TXOK2, CAN_TSR_ALST2, CAN_TSR_TERR2, CAN_TSR_ABRQ2}
+    {CAN_TSR_TME0, CAN_TSR_RQCP0, CAN_TSR_TXOK0},
+    {CAN_TSR_TME1, CAN_TSR_RQCP1, CAN_TSR_TXOK1},
+    {CAN_TSR_TME2, CAN_TSR_RQCP2, CAN_TSR_TXOK2}
 };
 
 /** @brief 检查驱动句柄是否有效且处于 READY 状态。 */
@@ -59,82 +57,55 @@ static can_status_t wait_register_bit(volatile uint32_t *reg,
 }
 
 /**
- * @brief 将 CAN ID 编码到 bxCAN 32 位过滤器寄存器格式。
- * @param[in] id CAN 标识符。
- * @param[in] type 标准或扩展 ID 格式。
- * @return 已按 bxCAN ID 字段位置对齐的寄存器值。
+ * @brief 把通用过滤器编码为 bxCAN 32 位掩码模式的 FR1/FR2 字。
+ * @note 调用者必须保证 filter/id_word/mask_word 非空。
  */
-static uint32_t encode_filter_id(uint32_t id, can_id_type_t type)
+static can_status_t build_filter_words(const can_filter_t *filter,
+                                       uint32_t *id_word,
+                                       uint32_t *mask_word)
 {
-    if (type == CAN_ID_STANDARD)
-    {
-        return (id & CAN_STD_ID_MASK) << CAN_RI0R_STID_Pos;
-    }
-
-    if (type == CAN_ID_EXTENDED)
-    {
-        return ((id & CAN_EXT_ID_MASK) << CAN_RI0R_EXID_Pos) | CAN_RI0R_IDE;
-    }
-
-    return 0U;
-}
-
-/** @brief 配置 Filter Bank 0 的 32 位 ID 掩码过滤器。 */
-static can_status_t set_filter_internal(CAN_TypeDef *can,
-                                        const can_filter_t *filter)
-{
-    uint32_t id_word;
-    uint32_t mask_word;
-
-    if (can == NULL || filter == NULL)
-    {
-        return CAN_STATUS_ERROR_PARAM;
-    }
-
     if (filter->id_type == CAN_ID_STANDARD)
     {
         if (filter->id > CAN_STD_ID_MASK || filter->id_mask > CAN_STD_ID_MASK)
         {
             return CAN_STATUS_ERROR_PARAM;
         }
-        id_word = encode_filter_id(filter->id, CAN_ID_STANDARD);
-        mask_word = encode_filter_id(filter->id_mask, CAN_ID_STANDARD) | CAN_RI0R_IDE;
+        *id_word = (filter->id & CAN_STD_ID_MASK) << CAN_RI0R_STID_Pos;
+        *mask_word = ((filter->id_mask & CAN_STD_ID_MASK) << CAN_RI0R_STID_Pos) |
+                     CAN_RI0R_IDE;
+        return CAN_STATUS_OK;
     }
-    else if (filter->id_type == CAN_ID_EXTENDED)
+    if (filter->id_type == CAN_ID_EXTENDED)
     {
         if (filter->id > CAN_EXT_ID_MASK || filter->id_mask > CAN_EXT_ID_MASK)
         {
             return CAN_STATUS_ERROR_PARAM;
         }
-        id_word = encode_filter_id(filter->id, CAN_ID_EXTENDED);
-        mask_word = encode_filter_id(filter->id_mask, CAN_ID_EXTENDED);
+        *id_word = ((filter->id & CAN_EXT_ID_MASK) << CAN_RI0R_EXID_Pos) | CAN_RI0R_IDE;
+        *mask_word = (filter->id_mask & CAN_EXT_ID_MASK) << CAN_RI0R_EXID_Pos;
+        return CAN_STATUS_OK;
     }
-    else if (filter->id_type == CAN_ID_ANY)
-    {
-        if (filter->id != 0U || filter->id_mask != 0U)
-        {
-            return CAN_STATUS_ERROR_PARAM;
-        }
-        id_word = 0U;
-        mask_word = 0U;
-    }
-    else
-    {
-        return CAN_STATUS_ERROR_PARAM;
-    }
+    return CAN_STATUS_ERROR_PARAM;
+}
 
-    /* Filter bank 0: 32-bit identifier mask mode, assigned to FIFO0. */
-    can->FMR |= CAN_FMR_FINIT;
-    can->FA1R &= ~BXCAN_FILTER_BANK0;
-    can->FM1R &= ~CAN_FM1R_FBM0;
-    can->FS1R |= CAN_FS1R_FSC0;
-    can->FFA1R &= ~CAN_FFA1R_FFA0;
-    can->sFilterRegister[0].FR1 = id_word;
-    can->sFilterRegister[0].FR2 = mask_word;
-    can->FA1R |= BXCAN_FILTER_BANK0;
-    can->FMR &= ~CAN_FMR_FINIT;
+/**
+ * @brief 在 FINIT 窗口内写入一个 Filter Bank（32 位掩码，路由 FIFO0）。
+ * @note 调用者必须先置位 FMR.FINIT；当前使用 bank 0..2（业务/心跳/TP）。
+ *       FA1R/FM1R/FS1R/FFA1R 的每个 Bank 控制位都位于 bit(bank)，
+ *       因此用 1<<bank 统一寻址，避免多份重复的寄存器序列。
+ */
+static void write_filter_bank(CAN_TypeDef *can, uint8_t bank,
+                              uint32_t id_word, uint32_t mask_word)
+{
+    const uint32_t bit = 1UL << bank;
 
-    return CAN_STATUS_OK;
+    can->FA1R &= ~bit;
+    can->FM1R &= ~bit;
+    can->FS1R |= bit;
+    can->FFA1R &= ~bit;
+    can->sFilterRegister[bank].FR1 = id_word;
+    can->sFilterRegister[bank].FR2 = mask_word;
+    can->FA1R |= bit;
 }
 
 /** @brief 检查帧 ID、帧类型和 DLC 是否符合 Classical CAN 约束。 */
@@ -172,7 +143,6 @@ can_status_t CAN_BxCAN_Init(can_bxcan_t *driver,
     uint32_t tq_total;
     uint32_t divisor;
     uint32_t btr = 0U;
-    can_filter_t accept_all = {0U, 0U, CAN_ID_ANY};
 
     if (driver == NULL || instance == NULL || config == NULL)
     {
@@ -227,6 +197,13 @@ can_status_t CAN_BxCAN_Init(can_bxcan_t *driver,
     instance->MCR &= ~(CAN_MCR_SLEEP | CAN_MCR_AWUM | CAN_MCR_ABOM |
                        CAN_MCR_RFLM | CAN_MCR_NART | CAN_MCR_TXFP);
 
+    /* 发送邮箱按“请求顺序”仲裁（FIFO），而非默认的 ID/邮箱号优先级。
+     * 同 ID 连发（如 24 帧 Tx Burst）时，若邮箱 0 先空出并装入新帧，
+     * 默认优先级会让新帧抢在仍在排队的邮箱 1/2 旧帧之前发出，造成总线乱序
+     * （实测 T3：每轮突发 A 侧 SeqGap/SeqDup 各 +2、B 侧各 +1）。
+     * TXFP=1 保证三个邮箱严格按请求时间发送，与上层 32 帧 FIFO 语义一致。 */
+    instance->MCR |= CAN_MCR_TXFP;
+
     if (config->auto_bus_off != 0U)
     {
         instance->MCR |= CAN_MCR_ABOM;
@@ -259,20 +236,22 @@ can_status_t CAN_BxCAN_Init(can_bxcan_t *driver,
 
     instance->BTR = btr;
 
-    if (set_filter_internal(instance, &accept_all) != CAN_STATUS_OK)
-    {
-        driver->state = CAN_BXCAN_STATE_FAULT;
-        return CAN_STATUS_ERROR_STATE;
-    }
+    /* 初始化阶段先放开 Bank0 接收全部 ID（上层随后按角色精确重配）。
+     * Bank1（心跳）/ Bank2（TP）保持关闭，等 BSP 在同一 FINIT 窗口内三路一起开。 */
+    instance->FMR |= CAN_FMR_FINIT;
+    write_filter_bank(instance, 0U, 0U, 0U);
+    instance->FA1R &= ~(BXCAN_FILTER_BANK1 | BXCAN_FILTER_BANK2);
+    instance->FMR &= ~CAN_FMR_FINIT;
 
     instance->MCR &= ~CAN_MCR_INRQ;
     /* 退出初始化模式需要总线空闲（11 个连续隐性位）。
-     * 无外接收发器时，总线一直不空闲，INAK 会一直保持 1。
-     * 但这不影响控制器本身的收发能力（回环模式下照样能收发），
-     * 所以超时后只警告，不返回错误。 */
+     * 若 INAK 在超时后仍为 1，控制器很可能仍停留在初始化模式：
+     * 此时发送请求永远不会置位 RQCP。这里绝不能置 READY（“假就绪”），
+     * 必须返回明确错误码并保持 FAULT，由上层（OLED/BSP）显式暴露。 */
     if (wait_register_bit(&instance->MSR, CAN_MSR_INAK, 0U, 100U) != CAN_STATUS_OK)
     {
-        /* 忽略超时：控制器已配置完成，可正常收发 */
+        driver->state = CAN_BXCAN_STATE_FAULT;
+        return CAN_STATUS_ERROR_TIMEOUT;
     }
 
     driver->state = CAN_BXCAN_STATE_READY;
@@ -313,18 +292,87 @@ can_status_t CAN_BxCAN_SetFilter(can_bxcan_t *driver,
     {
         return CAN_STATUS_ERROR_STATE;
     }
+    if (filter == NULL)
+    {
+        return CAN_STATUS_ERROR_PARAM;
+    }
 
-    return set_filter_internal(driver->instance, filter);
+    return CAN_BxCAN_SetFilterDual(driver, filter, NULL);
 }
 
-/** @brief 轮询可用发送邮箱并等待本次发送请求完成。 */
-can_status_t CAN_BxCAN_Transmit(can_bxcan_t *driver,
-                                const can_frame_t *frame,
-                                uint32_t timeout_ms)
+/** @brief 同时配置 Bank0（业务帧）与 Bank1（对端心跳帧）。 */
+can_status_t CAN_BxCAN_SetFilterDual(can_bxcan_t *driver,
+                                     const can_filter_t *primary,
+                                     const can_filter_t *secondary)
+{
+    return CAN_BxCAN_SetFilterTriple(driver, primary, secondary, NULL);
+}
+
+/**
+ * @brief 同一 FINIT 窗口内配置三路接收过滤器（业务/心跳/TP）。
+ * @note 任何一路参数非法都在进入 FINIT 前返回，避免半配置状态。
+ */
+can_status_t CAN_BxCAN_SetFilterTriple(can_bxcan_t *driver,
+                                       const can_filter_t *primary,
+                                       const can_filter_t *secondary,
+                                       const can_filter_t *tertiary)
+{
+    uint32_t id0;
+    uint32_t mask0;
+    uint32_t id1 = 0U;
+    uint32_t mask1 = 0U;
+    uint32_t id2 = 0U;
+    uint32_t mask2 = 0U;
+
+    if (driver_is_ready(driver) == 0U)
+    {
+        return CAN_STATUS_ERROR_STATE;
+    }
+    if ((primary == NULL) ||
+        (build_filter_words(primary, &id0, &mask0) != CAN_STATUS_OK))
+    {
+        return CAN_STATUS_ERROR_PARAM;
+    }
+    if ((secondary != NULL) &&
+        (build_filter_words(secondary, &id1, &mask1) != CAN_STATUS_OK))
+    {
+        return CAN_STATUS_ERROR_PARAM;
+    }
+    if ((tertiary != NULL) &&
+        (build_filter_words(tertiary, &id2, &mask2) != CAN_STATUS_OK))
+    {
+        return CAN_STATUS_ERROR_PARAM;
+    }
+
+    driver->instance->FMR |= CAN_FMR_FINIT;
+    write_filter_bank(driver->instance, 0U, id0, mask0);
+    if (secondary != NULL)
+    {
+        write_filter_bank(driver->instance, 1U, id1, mask1);
+    }
+    else
+    {
+        driver->instance->FA1R &= ~BXCAN_FILTER_BANK1;
+    }
+    if (tertiary != NULL)
+    {
+        write_filter_bank(driver->instance, 2U, id2, mask2);
+    }
+    else
+    {
+        driver->instance->FA1R &= ~BXCAN_FILTER_BANK2;
+    }
+    driver->instance->FMR &= ~CAN_FMR_FINIT;
+
+    return CAN_STATUS_OK;
+}
+
+/** @brief 非阻塞发送：只装填空闲邮箱，不等待 RQCP/TXOK。 */
+can_status_t CAN_BxCAN_TransmitNonBlocking(can_bxcan_t *driver,
+                                           const can_frame_t *frame)
 {
     CAN_TypeDef *can;
     CAN_TxMailBox_TypeDef *mailbox;
-    uint32_t start;
     uint32_t tsr;
     uint32_t tir;
     uint32_t low = 0U;
@@ -337,23 +385,14 @@ can_status_t CAN_BxCAN_Transmit(can_bxcan_t *driver,
     {
         return CAN_STATUS_ERROR_STATE;
     }
-    if (validate_frame(frame) == 0U || timeout_ms == 0U)
+    if (validate_frame(frame) == 0U)
     {
         return CAN_STATUS_ERROR_PARAM;
     }
 
     can = driver->instance;
-    start = GetTick_ms();
-
-    while ((can->TSR & CAN_TSR_TME) == 0U)
-    {
-        if ((GetTick_ms() - start) >= timeout_ms)
-        {
-            return CAN_STATUS_ERROR_BUSY;
-        }
-    }
-
     tsr = can->TSR;
+
     if ((tsr & s_tx_flags[0].tme) != 0U)
     {
         mailbox_index = 0U;
@@ -362,9 +401,13 @@ can_status_t CAN_BxCAN_Transmit(can_bxcan_t *driver,
     {
         mailbox_index = 1U;
     }
-    else
+    else if ((tsr & s_tx_flags[2].tme) != 0U)
     {
         mailbox_index = 2U;
+    }
+    else
+    {
+        return CAN_STATUS_ERROR_BUSY;
     }
 
     tx_flags = &s_tx_flags[mailbox_index];
@@ -408,33 +451,62 @@ can_status_t CAN_BxCAN_Transmit(can_bxcan_t *driver,
     }
 
     mailbox->TIR = tir | CAN_TI0R_TXRQ;
+    return CAN_STATUS_OK;
+}
 
-    while ((can->TSR & tx_flags->rqcp) == 0U)
+/** @brief 回收三个邮箱的 RQCP 完成事件并返回成功/失败位图。 */
+uint8_t CAN_BxCAN_ServiceTx(can_bxcan_t *driver)
+{
+    CAN_TypeDef *can;
+    uint32_t tsr;
+    uint32_t clear = 0U;
+    uint8_t result = 0U;
+    uint8_t i;
+
+    if (driver_is_ready(driver) == 0U)
     {
-        if ((GetTick_ms() - start) >= timeout_ms)
+        return 0U;
+    }
+
+    can = driver->instance;
+    tsr = can->TSR;
+
+    for (i = 0U; i < 3U; ++i)
+    {
+        const can_bxcan_tx_flags_t *f = &s_tx_flags[i];
+
+        if ((tsr & f->rqcp) != 0U)
         {
-            can->TSR = tx_flags->abrq;
-            return CAN_STATUS_ERROR_TIMEOUT;
+            /* TXOK=成功；ALST/TERR=仲裁丢失或总线错误。 */
+            if ((tsr & f->txok) != 0U)
+            {
+                result |= (uint8_t)(1U << i);
+            }
+            else
+            {
+                result |= (uint8_t)(1U << (3U + i));
+            }
+            clear |= f->rqcp;
         }
     }
 
-    tsr = can->TSR;
-    can->TSR = tx_flags->rqcp;
-
-    if ((tsr & tx_flags->txok) != 0U)
+    if (clear != 0U)
     {
-        return CAN_STATUS_OK;
-    }
-    if ((tsr & tx_flags->alst) != 0U)
-    {
-        return CAN_STATUS_ERROR_ARBITRATION;
-    }
-    if ((tsr & tx_flags->terr) != 0U)
-    {
-        return CAN_STATUS_ERROR_TX;
+        can->TSR = clear;
     }
 
-    return CAN_STATUS_ERROR_TX;
+    return result;
+}
+
+/** @brief 查询三个发送邮箱是否全部为空。 */
+uint8_t CAN_BxCAN_IsTxIdle(const can_bxcan_t *driver)
+{
+    if (driver_is_ready(driver) == 0U)
+    {
+        return 1U;
+    }
+
+    return ((driver->instance->TSR & CAN_TSR_TME) == CAN_TSR_TME) ? 1U : 0U;
 }
 
 /** @brief 从 FIFO0 读取一帧并解码为通用 CAN 帧结构。 */
@@ -575,6 +647,7 @@ can_status_t CAN_BxCAN_GetErrorStatus(can_bxcan_t *driver,
     status->tec = (uint16_t)((esr & CAN_ESR_TEC) >> CAN_ESR_TEC_Pos);
     status->rec = (uint16_t)((esr & CAN_ESR_REC) >> CAN_ESR_REC_Pos);
     status->last_error_code = decode_last_error((esr & CAN_ESR_LEC) >> CAN_ESR_LEC_Pos);
+    status->last_error_lec = (uint8_t)((esr & CAN_ESR_LEC) >> CAN_ESR_LEC_Pos);
     status->error_warning = ((esr & CAN_ESR_EWGF) != 0U) ? 1U : 0U;
     status->error_passive = ((esr & CAN_ESR_EPVF) != 0U) ? 1U : 0U;
     status->bus_off = ((esr & CAN_ESR_BOFF) != 0U) ? 1U : 0U;
@@ -584,17 +657,61 @@ can_status_t CAN_BxCAN_GetErrorStatus(can_bxcan_t *driver,
 }
 
 /**
- * @brief 清除 bxCAN FIFO0 溢出标志（写 1 清除）。
- * @param[in] driver 已初始化的驱动句柄。
- * @return can_status_t 操作结果。
+ * @brief 使能或关闭指定 bxCAN 中断源。
+ * @note 强制屏蔽 LECIE：总线短接/断线时 LEC 会持续更新，
+ *       开启 LECIE 会形成中断风暴。错误状态变化由 ERRIE+EWGIE/EPVIE/BOFIE 覆盖。
  */
-can_status_t CAN_BxCAN_ClearFifo0Overrun(can_bxcan_t *driver)
+can_status_t CAN_BxCAN_ConfigInterrupts(can_bxcan_t *driver,
+                                        uint32_t mask,
+                                        uint8_t enable)
 {
-    if (driver_is_ready(driver) == 0U)
+    if (driver == NULL || driver->instance == NULL)
     {
-        return CAN_STATUS_ERROR_STATE;
+        return CAN_STATUS_ERROR_PARAM;
+    }
+
+    mask &= ~CAN_IER_LECIE;
+
+    if (enable != 0U)
+    {
+        driver->instance->IER |= mask;
+    }
+    else
+    {
+        driver->instance->IER &= ~mask;
+    }
+
+    return CAN_STATUS_OK;
+}
+
+/** @brief 清除 SCE 中断源（MSR.ERRI 写 1 清除）。 */
+can_status_t CAN_BxCAN_ClearSceInterrupt(can_bxcan_t *driver)
+{
+    if (driver == NULL || driver->instance == NULL)
+    {
+        return CAN_STATUS_ERROR_PARAM;
+    }
+
+    driver->instance->MSR = CAN_MSR_ERRI;
+    return CAN_STATUS_OK;
+}
+
+/** @brief 读取并清除 FIFO0 溢出标志（FOVR0 写 1 清除）。 */
+uint8_t CAN_BxCAN_TakeFifo0Overrun(can_bxcan_t *driver)
+{
+    uint32_t rf0r;
+
+    if (driver == NULL || driver->instance == NULL)
+    {
+        return 0U;
+    }
+
+    rf0r = driver->instance->RF0R;
+    if ((rf0r & CAN_RF0R_FOVR0) == 0U)
+    {
+        return 0U;
     }
 
     driver->instance->RF0R = CAN_RF0R_FOVR0;
-    return CAN_STATUS_OK;
+    return 1U;
 }
